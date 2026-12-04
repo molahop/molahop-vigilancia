@@ -1,0 +1,72 @@
+# Vigilancia externa de MolaHop: web, Hoppy, bot y latidos de los crons, vistos
+# DESDE FUERA. Avisa a Telegram tras 2 pases seguidos en fallo y cuando se
+# recupera. Lógica y tests: vigilar.py y tests/.
+#
+# REPO PÚBLICO: los minutos de Actions no cuentan, pero el código y los LOGS los
+# puede ver cualquiera. Nada privado en este fichero: URLs internas, tokens y
+# chat id llegan por secrets (lista en SECRETS.md). vigilar.py no imprime
+# detalles, solo "nombre OK/MAL".
+#
+# ACTIVACIÓN: no corre nada hasta que exista la variable del repositorio
+# VIGILANCIA_EXTERNA_ACTIVA=true (Settings → Secrets and variables → Actions →
+# Variables). Así se pueden crear los secrets con calma.
+#
+# El cron de GitHub NO es exacto: los pases se retrasan (a veces 10-30 min) o se
+# saltan con carga. Por eso los minutos 3,13,23... (no en punto, la hora más
+# cargada) y por eso "dos pases seguidos" puede ser algo más de 20 min.
+# ⚠️ En un repo público GitHub DESACTIVA los workflows programados tras 60 días
+# sin actividad en el repo (avisa por correo antes). Ver README.
+#
+# Estado entre pases: actions/cache. Sin commits cada 10 min y sin permisos de
+# escritura: el job solo tiene `contents: read`. Sin disparador pull_request: un
+# fork no puede lanzar nada con los secrets.
+name: Vigilancia externa
+
+on:
+  schedule:
+    - cron: "3-59/10 * * * *"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: vigilancia-externa
+  cancel-in-progress: false
+
+jobs:
+  vigilar:
+    if: vars.VIGILANCIA_EXTERNA_ACTIVA == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      # Acciones fijadas por SHA (repo público con secrets): v4 de cada una.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Recuperar estado
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .estado-vigilancia.json
+          key: vigilancia-estado-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: vigilancia-estado-
+
+      - name: Comprobar
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
+          MONITOR_LATIDOS_TOKEN: ${{ secrets.MONITOR_LATIDOS_TOKEN }}
+          VIGILANCIA_URL_HOPPY: ${{ secrets.VIGILANCIA_URL_HOPPY }}
+          VIGILANCIA_URL_BOT: ${{ secrets.VIGILANCIA_URL_BOT }}
+          VIGILANCIA_URL_LATIDOS: ${{ secrets.VIGILANCIA_URL_LATIDOS }}
+        run: python3 -I vigilar.py --estado .estado-vigilancia.json
+
+      - name: Guardar estado
+        # También si el paso anterior salió en rojo (Telegram caído): el script
+        # ya deja el estado como debe para reintentar.
+        if: always()
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: .estado-vigilancia.json
+          key: vigilancia-estado-${{ github.run_id }}-${{ github.run_attempt }}
