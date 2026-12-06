@@ -182,20 +182,17 @@ def enviar_telegram(token: str, chat: str, texto: str) -> bool:
     return False
 
 
-def main(argv=None, get=http_get, emisor=enviar_telegram, entorno=None, reloj=time.time) -> int:
-    p = argparse.ArgumentParser()
-    p.add_argument("--estado", required=True, help="fichero JSON del estado entre pases")
-    a = p.parse_args(argv)
-    env = os.environ if entorno is None else entorno
+def un_pase(ruta_estado: str, get, emisor, env, ahora: float) -> int:
+    """Una comprobación completa: lee el estado, mira, avisa y guarda. 0/1 como main."""
     try:
-        with open(a.estado, encoding="utf-8") as f:
+        with open(ruta_estado, encoding="utf-8") as f:
             estado = json.load(f)
     except (OSError, ValueError):
         estado = {}
-    ahora = reloj()
     resultados = comprobar(get, env.get("MONITOR_LATIDOS_TOKEN", "").strip(), env)
     nuevo, mensajes = decidir(estado, resultados, ahora)
     # Log PUBLICO: solo nombre y OK/MAL. El detalle va únicamente a Telegram.
+    print(datetime.fromtimestamp(ahora, timezone.utc).strftime("-- %H:%M UTC"))
     for n, r in resultados.items():
         print("%-8s %s" % (n, "OK" if r["ok"] else "MAL"))
     token, chat = env.get("TELEGRAM_BOT_TOKEN", "").strip(), env.get("TELEGRAM_ALERT_CHAT_ID", "").strip()
@@ -204,14 +201,42 @@ def main(argv=None, get=http_get, emisor=enviar_telegram, entorno=None, reloj=ti
         texto = m + "\n" + datetime.fromtimestamp(ahora, timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
         if not (token and chat and emisor(token, chat, texto)):
             sin_entregar += 1
-    print("avisos: %d, sin entregar: %d" % (len(mensajes), sin_entregar))
+    print("avisos: %d, sin entregar: %d" % (len(mensajes), sin_entregar), flush=True)
     if sin_entregar:
         # Sin entregar: se deja el estado ANTERIOR para que el siguiente pase lo reintente.
         print("::error::%d aviso(s) sin entregar a Telegram" % sin_entregar)
         nuevo = estado or {}
-    with open(a.estado, "w", encoding="utf-8") as f:
+    with open(ruta_estado, "w", encoding="utf-8") as f:
         json.dump(nuevo, f, ensure_ascii=False)
     return 1 if sin_entregar else 0
+
+
+def main(argv=None, get=http_get, emisor=enviar_telegram, entorno=None, reloj=time.time,
+         dormir=time.sleep) -> int:
+    """Un pase, o varios seguidos con --bucle-min.
+
+    Con --bucle-min N el proceso comprueba cada --intervalo-s segundos durante N
+    minutos. Así no dependemos de que el cron de GitHub arranque a su hora: en
+    un repo nuevo o con poca actividad se retrasa HORAS (el 5/6-dic-2026 hubo 5
+    pases en 27 h). Una sola ejecución cubre casi 6 h, y el workflow se lanza
+    cada hora con `concurrency`, así que en cuanto termina una entra la
+    siguiente sin solaparse.
+    """
+    p = argparse.ArgumentParser()
+    p.add_argument("--estado", required=True, help="fichero JSON del estado entre pases")
+    p.add_argument("--bucle-min", type=float, default=0, help="minutos dando vueltas (0 = un pase)")
+    p.add_argument("--intervalo-s", type=float, default=600, help="segundos entre pases dentro del bucle")
+    a = p.parse_args(argv)
+    env = os.environ if entorno is None else entorno
+    inicio = reloj()
+    fin = inicio + a.bucle_min * 60
+    peor = 0
+    while True:
+        peor = max(peor, un_pase(a.estado, get, emisor, env, reloj()))
+        siguiente = reloj() + a.intervalo_s
+        if a.bucle_min <= 0 or siguiente > fin:
+            return peor
+        dormir(max(0.0, siguiente - reloj()))
 
 
 if __name__ == "__main__":

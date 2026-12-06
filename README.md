@@ -1,6 +1,6 @@
 # molahop-vigilancia
 
-Vigilancia externa de MolaHop desde GitHub Actions: cada 10 minutos comprueba
+Vigilancia externa de MolaHop desde GitHub Actions: comprueba cada 10 minutos
 desde fuera la web, Hoppy, el bot de WhatsApp y los latidos de los crons, y avisa
 por Telegram si algo falla dos pases seguidos y cuando se recupera.
 
@@ -15,8 +15,13 @@ Es un repo **público** a propósito: así los minutos de Actions no cuentan. Po
 
 ## Ficheros
 
-- `.github/workflows/vigilancia.yml`: el cron (`3-59/10 * * * *`) y el estado
-  entre pases en `actions/cache`.
+- `.github/workflows/vigilancia.yml`: se lanza cada hora (`7 * * * *`) y cada
+  ejecución da vueltas ~5 h 40 min comprobando cada 10 min (`--bucle-min 340`);
+  `concurrency` impide dos a la vez. El cron de GitHub en un repo poco activo se
+  retrasa horas: así basta con que arranque de vez en cuando. Estado entre
+  ejecuciones en `actions/cache`. El job `mantener-vivo` hace un commit en
+  `.keepalive` si el último tiene más de 30 días, para que GitHub no desactive
+  el cron por inactividad (60 días).
 - `vigilar.py`: la lógica (solo biblioteca estándar de Python 3).
 - `tests/test_vigilar.py`: pruebas sin red: `python3 -m unittest discover -s tests -v`.
 
@@ -25,19 +30,17 @@ Es un repo **público** a propósito: así los minutos de Actions no cuentan. Po
 1. Crear los secrets de [SECRETS.md](SECRETS.md).
 2. Crear la **variable** del repo `VIGILANCIA_EXTERNA_ACTIVA=true`. Sin ella el job
    no corre.
-3. Lanzarlo una vez a mano (Actions → Vigilancia externa → Run workflow) y mirar
-   que el log dice `OK` en los cuatro checks.
+3. Lanzarlo una vez a mano con `bucle_min = 0` (Actions → Vigilancia externa →
+   Run workflow) y mirar que el log dice `OK` en cada check.
 
 Si una URL falta, ese check cuenta como caído y llega el aviso a Telegram (no se
 salta en silencio). Sin `MONITOR_LATIDOS_TOKEN`, el check de latidos no se hace.
 
 ## Cosas a saber
 
-- El cron de GitHub no es exacto: los pases se retrasan o se saltan con carga, así
-  que «dos pases seguidos» puede ser algo más de 20 minutos.
 - **GitHub desactiva los workflows programados de un repo público tras 60 días
-  sin actividad en el repo** (manda un correo antes). Se reactiva con un commit o
-  desde la pestaña Actions. Quien vigila al vigilante es el parte diario del
+  sin actividad** (manda un correo antes). `mantener-vivo` lo evita; si aun así
+  pasara, se reactiva desde la pestaña Actions. Quien vigila al vigilante es el parte diario del
   servidor: cuenta los pases de las últimas 24 h y marca ⛔ si son 0.
 - Si Telegram no responde, el run sale en rojo y GitHub manda su correo de fallo
   como segundo canal; el aviso se reintenta en el pase siguiente.

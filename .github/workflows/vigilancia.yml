@@ -9,23 +9,34 @@
 #
 # ACTIVACIÓN: no corre nada hasta que exista la variable del repositorio
 # VIGILANCIA_EXTERNA_ACTIVA=true (Settings → Secrets and variables → Actions →
-# Variables). Así se pueden crear los secrets con calma.
+# Variables).
 #
-# El cron de GitHub NO es exacto: los pases se retrasan (a veces 10-30 min) o se
-# saltan con carga. Por eso los minutos 3,13,23... (no en punto, la hora más
-# cargada) y por eso "dos pases seguidos" puede ser algo más de 20 min.
-# ⚠️ En un repo público GitHub DESACTIVA los workflows programados tras 60 días
-# sin actividad en el repo (avisa por correo antes). Ver README.
+# POR QUÉ UN BUCLE (6-dic-2026): con un cron cada 10 min, GitHub lanzó 5 pases
+# en 27 h (huecos de 5 a 9 h): en repos nuevos o con poca actividad el cron se
+# retrasa o se salta. Ahora cada ejecución comprueba cada 10 min durante
+# ~5 h 40 min (`--bucle-min 340`), y el workflow se lanza cada hora. Con
+# `concurrency` nunca hay dos a la vez: la que llega mientras otra corre queda
+# en espera (GitHub guarda UNA en espera y descarta las demás) y entra en cuanto
+# la anterior termina. Basta con que GitHub arranque una de vez en cuando.
 #
-# Estado entre pases: actions/cache. Sin commits cada 10 min y sin permisos de
-# escritura: el job solo tiene `contents: read`. Sin disparador pull_request: un
-# fork no puede lanzar nada con los secrets.
+# 60 DÍAS: GitHub desactiva los workflows programados de un repo público tras
+# 60 días sin actividad en el repo. El job `mantener-vivo` hace un commit en
+# `.keepalive` si el último commit tiene más de 30 días. Es lo único que escribe
+# en el repo, solo ese fichero y con permiso solo para ese job.
+#
+# Estado entre ejecuciones: actions/cache. Sin disparador pull_request: un fork
+# no puede lanzar nada con los secrets.
 name: Vigilancia externa
 
 on:
   schedule:
-    - cron: "3-59/10 * * * *"
-  workflow_dispatch: {}
+    - cron: "7 * * * *"
+  workflow_dispatch:
+    inputs:
+      bucle_min:
+        description: "Minutos dando vueltas (0 = un solo pase, para probar)"
+        required: false
+        default: "340"
 
 permissions:
   contents: read
@@ -38,7 +49,7 @@ jobs:
   vigilar:
     if: vars.VIGILANCIA_EXTERNA_ACTIVA == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 355
     steps:
       # Acciones fijadas por SHA (repo público con secrets): v4 de cada una.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -52,7 +63,7 @@ jobs:
           key: vigilancia-estado-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: vigilancia-estado-
 
-      - name: Comprobar
+      - name: Comprobar (cada 10 min)
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
@@ -60,7 +71,8 @@ jobs:
           VIGILANCIA_URL_HOPPY: ${{ secrets.VIGILANCIA_URL_HOPPY }}
           VIGILANCIA_URL_BOT: ${{ secrets.VIGILANCIA_URL_BOT }}
           VIGILANCIA_URL_LATIDOS: ${{ secrets.VIGILANCIA_URL_LATIDOS }}
-        run: python3 -I vigilar.py --estado .estado-vigilancia.json
+          BUCLE_MIN: ${{ github.event.inputs.bucle_min || '340' }}
+        run: python3 -I vigilar.py --estado .estado-vigilancia.json --bucle-min "$BUCLE_MIN" --intervalo-s 600
 
       - name: Guardar estado
         # También si el paso anterior salió en rojo (Telegram caído): el script
@@ -70,3 +82,27 @@ jobs:
         with:
           path: .estado-vigilancia.json
           key: vigilancia-estado-${{ github.run_id }}-${{ github.run_attempt }}
+
+  mantener-vivo:
+    if: vars.VIGILANCIA_EXTERNA_ACTIVA == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: write
+    steps:
+      - name: Commit en .keepalive si el último tiene más de 30 días
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          ultimo=$(gh api "repos/$REPO/commits?per_page=1" -q '.[0].commit.committer.date')
+          edad=$(( ( $(date -u +%s) - $(date -u -d "$ultimo" +%s) ) / 86400 ))
+          echo "último commit hace $edad días"
+          if [ "$edad" -lt 30 ]; then exit 0; fi
+          sha=$(gh api "repos/$REPO/contents/.keepalive" -q .sha 2>/dev/null || true)
+          contenido=$(date -u +%Y-%m-%dT%H:%MZ | base64 -w0)
+          gh api -X PUT "repos/$REPO/contents/.keepalive" \
+            -f message="keepalive: evitar que GitHub desactive el cron por inactividad" \
+            -f content="$contenido" ${sha:+-f sha="$sha"} >/dev/null
+          echo "commit de keepalive hecho"

@@ -188,3 +188,66 @@ class Pase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Bucle(unittest.TestCase):
+    """--bucle-min: varios pases en una ejecución (el cron de GitHub se retrasa horas)."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.estado = os.path.join(self.tmp.name, "estado.json")
+        self.red, self.tg = Red(), Tg()
+        self.t = [1_800_000_000.0]
+        self.env = {"TELEGRAM_BOT_TOKEN": "t", "TELEGRAM_ALERT_CHAT_ID": "-1", **URLS}
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def correr(self, minutos, intervalo=600, coste_pase=5):
+        def reloj():
+            return self.t[0]
+
+        def get(url, cab=None):
+            self.t[0] += coste_pase / 3  # cada petición tarda algo
+            return self.red(url, cab)
+
+        def dormir(s):
+            self.dormidas.append(s)
+            self.t[0] += s
+
+        self.dormidas = []
+        return vg.main(["--estado", self.estado, "--bucle-min", str(minutos), "--intervalo-s", str(intervalo)],
+                       get=get, emisor=self.tg, entorno=self.env, reloj=reloj, dormir=dormir)
+
+    def pases(self):
+        return sum(1 for u, _ in self.red.pedidas if u == "https://molahop.com/")
+
+    def test_sin_bucle_un_solo_pase(self):
+        self.assertEqual(0, vg.main(["--estado", self.estado], get=self.red, emisor=self.tg, entorno=self.env,
+                                    reloj=lambda: self.t[0], dormir=lambda s: self.fail("no debe dormir")))
+        self.assertEqual(1, self.pases())
+
+    def test_una_hora_cada_10_min_son_6_pases_y_no_se_pasa_del_limite(self):
+        inicio = self.t[0]
+        self.assertEqual(0, self.correr(60))
+        self.assertEqual(6, self.pases())
+        self.assertLessEqual(self.t[0] - inicio, 60 * 60, "no sigue más allá de --bucle-min")
+        for s in self.dormidas:
+            self.assertGreater(s, 590)  # el intervalo descuenta lo que tardó el pase
+
+    def test_cubre_casi_6_horas(self):
+        self.correr(340)
+        self.assertEqual(34, self.pases())
+
+    def test_la_caida_avisa_en_el_segundo_pase_dentro_del_mismo_proceso(self):
+        self.red.respuestas["bot.ejemplo"] = (502, "")
+        self.correr(30)
+        caidas = [t for t in self.tg.textos if "CAÍDO" in t]
+        self.assertEqual(1, len(caidas), self.tg.textos)
+        self.assertIn("bot de WhatsApp", caidas[0])
+
+    def test_telegram_caido_en_un_pase_hace_salir_1_aunque_sigan_pases(self):
+        self.red.respuestas["bot.ejemplo"] = (502, "")
+        self.tg.ok = False
+        self.assertEqual(1, self.correr(30))
+        self.assertGreaterEqual(self.pases(), 3)
