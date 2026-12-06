@@ -21,9 +21,14 @@ Es un repo **público** a propósito: así los minutos de Actions no cuentan. Po
   retrasa horas: así basta con que arranque de vez en cuando. Estado entre
   ejecuciones en `actions/cache`. El job `mantener-vivo` hace un commit en
   `.keepalive` si el último tiene más de 30 días, para que GitHub no desactive
-  el cron por inactividad (60 días).
+  el cron por inactividad (60 días). El job `relanzar` encadena: al acabar,
+  lanza la siguiente por `workflow_dispatch` (el cron queda de respaldo).
+- `relanzar.sh`: la cadena. Lee el interruptor `VIGILANCIA_EXTERNA_ACTIVA` justo
+  antes, no relanza si ya hay una ejecución en cola y, si no consigue relanzar,
+  avisa a Telegram («cadena de vigilancia rota»). **Parar la cadena**: poner la
+  variable a `false` o cancelar la ejecución en curso.
 - `vigilar.py`: la lógica (solo biblioteca estándar de Python 3).
-- `tests/test_vigilar.py`: pruebas sin red: `python3 -m unittest discover -s tests -v`.
+- `tests/`: pruebas sin red (`gh`, `curl`, HTTP y Telegram son dobles): `python3 -m unittest discover -s tests -v`.
 
 ## Puesta en marcha
 

@@ -19,6 +19,12 @@
 # en espera (GitHub guarda UNA en espera y descarta las demás) y entra en cuanto
 # la anterior termina. Basta con que GitHub arranque una de vez en cuando.
 #
+# CADENA (6-dic, tarde): ni el cron horario fue fiable (de 07:07 a 16:19 UTC no
+# arrancó ninguno: 4 h sin vigilar). Ahora el job `relanzar` lanza la siguiente
+# al acabar (workflow_dispatch) y el cron queda de respaldo. PARAR LA CADENA:
+# VIGILANCIA_EXTERNA_ACTIVA=false (se lee justo antes de relanzar) o cancelar
+# la ejecución en curso.
+#
 # 60 DÍAS: GitHub desactiva los workflows programados de un repo público tras
 # 60 días sin actividad en el repo. El job `mantener-vivo` hace un commit en
 # `.keepalive` si el último commit tiene más de 30 días. Es lo único que escribe
@@ -112,3 +118,32 @@ jobs:
             -f message="keepalive: evitar que GitHub desactive el cron por inactividad" \
             -f content="$contenido" ${sha:+-f sha="$sha"} >/dev/null
           echo "commit de keepalive hecho"
+
+  # CADENA (6-dic-2026): al acabar el bucle, lanza la siguiente ejecución por
+  # workflow_dispatch; el cron horario queda de respaldo. Lógica y reglas en
+  # relanzar.sh: interruptor leído justo antes, nunca si ya hay una en cola,
+  # y aviso «cadena de vigilancia rota» si no puede relanzar.
+  # !cancelled(): si alguien CANCELA la ejecución a mano, la cadena se para
+  # (además del interruptor VIGILANCIA_EXTERNA_ACTIVA=false).
+  relanzar:
+    needs: vigilar
+    if: ${{ !cancelled() && vars.VIGILANCIA_EXTERNA_ACTIVA == 'true' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Lanzar la siguiente ejecución
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          ACTIVA_INICIO: ${{ vars.VIGILANCIA_EXTERNA_ACTIVA }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_ALERT_CHAT_ID: ${{ secrets.TELEGRAM_ALERT_CHAT_ID }}
+        run: bash relanzar.sh
