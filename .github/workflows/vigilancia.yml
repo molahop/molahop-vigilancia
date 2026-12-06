@@ -37,6 +37,11 @@ on:
         description: "Minutos dando vueltas (0 = un solo pase, para probar)"
         required: false
         default: "340"
+      forzar_keepalive:
+        description: "Hacer el commit de .keepalive aunque el último sea reciente (para probarlo)"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: read
@@ -94,12 +99,13 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
+          FORZAR: ${{ github.event.inputs.forzar_keepalive || 'false' }}
         run: |
           set -euo pipefail
           ultimo=$(gh api "repos/$REPO/commits?per_page=1" -q '.[0].commit.committer.date')
           edad=$(( ( $(date -u +%s) - $(date -u -d "$ultimo" +%s) ) / 86400 ))
           echo "último commit hace $edad días"
-          if [ "$edad" -lt 30 ]; then exit 0; fi
+          if [ "$edad" -lt 30 ] && [ "$FORZAR" != "true" ]; then exit 0; fi
           sha=$(gh api "repos/$REPO/contents/.keepalive" -q .sha 2>/dev/null || true)
           contenido=$(date -u +%Y-%m-%dT%H:%MZ | base64 -w0)
           gh api -X PUT "repos/$REPO/contents/.keepalive" \
